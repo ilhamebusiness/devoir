@@ -1,0 +1,128 @@
+
+import streamlit as st
+import pulp
+import matplotlib.pyplot as plt
+import numpy as np
+
+st.set_page_config(page_title="Solveur PL Universel", layout="wide")
+st.title("📊 Solveur de Problème Linéaire Universel")
+st.write("Ajoutez autant de contraintes que vous voulez, choisissez les variables et le sens des inégalités.")
+
+# --- MENU DE GAUCHE ---
+st.sidebar.header("1. Type d'optimisation")
+type_opti = st.sidebar.radio("On veut :", ["Maximiser (Max)", "Minimiser (Min)"])
+
+st.sidebar.header("2. Fonction Objectif (Z)")
+c1_obj = st.sidebar.number_input("Coefficient de x1", value=100, step=10)
+c2_obj = st.sidebar.number_input("Coefficient de x2", value=200, step=10)
+
+st.sidebar.header("3. Contraintes")
+# Nombre de contraintes choisi par l'utilisateur (par défaut 3)
+nb_contraintes = st.sidebar.slider("Nombre de contraintes", min_value=1, max_value=10, value=3)
+
+# Listes pour stocker les données des contraintes
+liste_coef_x1 = []
+liste_coef_x2 = []
+liste_sens = []
+liste_limite = []
+
+# Génération dynamique des champs de saisie
+for i in range(nb_contraintes):
+    st.sidebar.subheader(f"Contrainte {i+1}")
+    
+    # Choix de la variable (Double ou Solo)
+    type_c = st.sidebar.selectbox(
+        f"Type de contrainte {i+1}", 
+        ["x1 et x2 (Double)", "x1 uniquement (Solo)", "x2 uniquement (Solo)"],
+        key=f"type_{i}"
+    )
+    
+    if type_c == "x1 et x2 (Double)":
+        a1 = st.sidebar.number_input(f"Coef x1 (C{i+1})", value=4, key=f"a1_{i}")
+        a2 = st.sidebar.number_input(f"Coef x2 (C{i+1})", value=3, key=f"a2_{i}")
+    elif type_c == "x1 uniquement (Solo)":
+        a1 = st.sidebar.number_input(f"Coef x1 (C{i+1})", value=1, key=f"a1_{i}")
+        a2 = 0
+    else:
+        a1 = 0
+        a2 = st.sidebar.number_input(f"Coef x2 (C{i+1})", value=1, key=f"a2_{i}")
+
+    # Choix du sens (<= ou >=)
+    sens = st.sidebar.selectbox(f"Sens (C{i+1})", ["<=", ">="], key=f"sens_{i}")
+    b = st.sidebar.number_input(f"Limite (C{i+1})", value=240 if i==0 else (100 if i==1 else 60), key=f"b_{i}")
+    
+    # Sauvegarde dans les listes
+    liste_coef_x1.append(a1)
+    liste_coef_x2.append(a2)
+    liste_sens.append(sens)
+    liste_limite.append(b)
+
+
+# --- PARTIE 1 : RESOLUTION AVEC PULP ---
+prob = pulp.LpProblem("Probleme", pulp.LpMaximize if "Max" in type_opti else pulp.LpMinimize)
+
+x1 = pulp.LpVariable("x1", lowBound=0)
+x2 = pulp.LpVariable("x2", lowBound=0)
+
+# Objectif
+prob += c1_obj * x1 + c2_obj * x2, "Z"
+
+# Ajout dynamique des contraintes dans PuLP
+for i in range(nb_contraintes):
+    expr = liste_coef_x1[i] * x1 + liste_coef_x2[i] * x2
+    if liste_sens[i] == "<=":
+        prob += expr <= liste_limite[i], f"C{i+1}"
+    else:
+        prob += expr >= liste_limite[i], f"C{i+1}"
+
+# Résolution
+prob.solve()
+
+# --- PARTIE 2 : AFFICHAGE DES RESULTATS ET DU GRAPHIQUE ---
+col1, col2 = st.columns([1, 2])
+
+with col1:
+    st.header("Résultats (PuLP)")
+    # On vérifie si une solution a été trouvée (méthode infaillible)
+    if x1.varValue is not None and x2.varValue is not None:
+        st.success("Solution optimale trouvée !")
+        st.metric(label="Valeur de Z", value=f"{prob.objective.value():.2f}")
+        st.metric(label="Quantité optimale x1", value=f"{x1.varValue:.2f}")
+        st.metric(label="Quantité optimale x2", value=f"{x2.varValue:.2f}")
+    else:
+        st.error("Aucune solution optimale trouvée (vérifiez vos contraintes).")
+
+with col2:
+    st.header("Approche Graphique")
+    fig, ax = plt.subplots()
+    
+    # Définition de l'échelle du graphique
+    max_val = max([l/c if c!=0 else 100 for l, c in zip(liste_limite, liste_coef_x1)] + 
+                  [l/c if c!=0 else 100 for l, c in zip(liste_limite, liste_coef_x2)] + [100])
+    x1_vals = np.linspace(0, max_val, 400)
+    
+    # Tracer chaque contrainte
+    for i in range(nb_contraintes):
+        a1, a2, sens, b = liste_coef_x1[i], liste_coef_x2[i], liste_sens[i], liste_limite[i]
+        
+        if a2 != 0: # Si x2 est présent, on trace une droite classique
+            x2_vals = (b - a1 * x1_vals) / a2
+            label = f"{a1}x1 + {a2}x2 {sens} {b}" if a1 != 0 else f"{a2}x2 {sens} {b}"
+            ax.plot(x1_vals, x2_vals, label=label)
+        elif a1 != 0: # Si c'est x1 seul
+            ax.axvline(x=b/a1, linestyle='--', label=f"{a1}x1 {sens} {b}")
+            
+    # Limites du graphique
+    ax.set_xlim(0, max_val)
+    ax.set_ylim(0, max_val)
+    ax.set_xlabel('x1')
+    ax.set_ylabel('x2')
+    ax.legend(loc='upper right')
+    ax.grid(True)
+    
+    # Point optimal
+    if x1.varValue is not None and x2.varValue is not None:
+        ax.plot(x1.varValue, x2.varValue, 'ro', markersize=10, label='Solution Optimale')
+        ax.legend()
+        
+    st.pyplot(fig)
